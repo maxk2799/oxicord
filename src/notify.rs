@@ -36,9 +36,11 @@ mod imp {
             return;
         }
         let center = UNUserNotificationCenter::currentNotificationCenter();
-        let done = RcBlock::new(|granted: Bool, _err: *mut NSError| {
+        let done = RcBlock::new(|granted: Bool, err: *mut NSError| {
             if !granted.as_bool() {
-                eprintln!("[oxicord] notification permission was not granted");
+                // SAFETY: the error, when there is one, is a live NSError for the duration of the callback.
+                let why = unsafe { err.as_ref() }.map(|e| e.localizedDescription().to_string()).unwrap_or_default();
+                eprintln!("[oxicord] notification permission was not granted {why}");
             }
         });
         center.requestAuthorizationWithOptions_completionHandler(

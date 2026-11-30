@@ -4,11 +4,14 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod capture;
 mod css;
 #[cfg(target_os = "macos")]
 mod glass;
 mod notify;
 mod state;
+mod update;
 mod vencord;
 
 use std::path::PathBuf;
@@ -58,6 +61,12 @@ enum UserEvent {
     ZoomWindow,
     /// A report on the page a few seconds after load.
     Probe(String),
+    /// The result of the OXICORD_EVAL debugging script.
+    Eval(String),
+    /// The download site was asked which version it offers (None: it couldn't be reached).
+    UpdateInfo(Option<String>),
+    /// The update button was pressed with no update known: look again now.
+    UpdateCheck,
 }
 
 /// Print a diagnostic line, and append it to the file named by OXICORD_LOG if set (a Windows app has no console).
@@ -143,15 +152,17 @@ fn download_target(url: &str, suggested: &std::path::Path) -> Option<PathBuf> {
     Some(path)
 }
 
-fn capture(window: &Window, zoom: f64, skin: bool) -> State {
-    let size = window.inner_size();
-    State {
-        position: window.outer_position().ok().map(|p| (p.x, p.y)),
-        size: (size.width, size.height),
-        maximized: window.is_maximized(),
-        zoom,
-        skin,
-    }
+/// The window's state to remember. While maximized (or full screen) the size on screen is not the one to come back
+/// to, so the last normal size and position are kept instead: un-maximizing after a relaunch then goes back to them.
+fn capture(window: &Window, zoom: f64, skin: bool, prev: &State) -> State {
+    let maximized = window.is_maximized() || window.fullscreen().is_some();
+    let (position, size) = if maximized || window.is_minimized() {
+        (prev.position, prev.size)
+    } else {
+        let size = window.inner_size();
+        (window.outer_position().ok().map(|p| (p.x, p.y)), (size.width, size.height))
+    };
+    State { position, size, maximized, zoom, skin }
 }
 
 /// Only restore a position that is still on a connected display.
@@ -281,6 +292,13 @@ fn handle_ipc(
         "probe" => {
             let _ = proxy.send_event(UserEvent::Probe(msg.to_string()));
         }
+        "update-open" => open_external(update::SITE),
+        "update-check" => {
+            let _ = proxy.send_event(UserEvent::UpdateCheck);
+        }
+        "eval" => {
+            let _ = proxy.send_event(UserEvent::Eval(text("r").to_owned()));
+        }
         "css" => {
             let Some(id) = msg.get("id").and_then(Value::as_u64) else { return };
             let source = text("css").to_owned();
@@ -327,8 +345,7 @@ fn main() -> wry::Result<()> {
 
     let mut window_builder = WindowBuilder::new()
         .with_title(APP_NAME)
-        .with_min_inner_size(tao::dpi::LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1))
-        .with_maximized(saved.maximized);
+        .with_min_inner_size(tao::dpi::LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1));
     #[cfg(target_os = "macos")]
     {
         // A see-through window: the system blur behind it is what the glass
@@ -486,7 +503,15 @@ fn main() -> wry::Result<()> {
     };
 
     #[cfg(target_os = "macos")]
-    glass::apply(&window);
+    {
+        glass::apply(&window);
+        capture::enable(&webview);
+    }
+    // Maximize only now the window exists and holds its content: a maximized flag on the builder is lost on
+    // macOS (the window opened at its normal size and needed a double-click on the top bar).
+    if saved.maximized {
+        window.set_maximized(true);
+    }
     let mut zoom = saved.zoom;
     if (zoom - 1.0).abs() > f64::EPSILON {
         let _ = webview.zoom(zoom);
@@ -502,6 +527,13 @@ fn main() -> wry::Result<()> {
     #[cfg(target_os = "macos")]
     let mut menu = None;
 
+    update::spawn(agent.clone(), {
+        let proxy = proxy.clone();
+        move |latest| {
+            let _ = proxy.send_event(UserEvent::UpdateInfo(latest));
+        }
+    });
+    let update_agent = agent.clone();
     vencord::spawn_updater(agent, cache_dir, bundle.version.clone());
     log(&format!(
         "window up in {} ms, Vencord {} ({})",
@@ -513,10 +545,23 @@ fn main() -> wry::Result<()> {
     drop((bundle.js, bundle.css));
 
     let mut last_saved = saved;
+    // What the site last said: None until it has been asked, Some(None) if it couldn't be reached.
+    let mut site_version: Option<Option<String>> = None;
+    let tell_page = |webview: &wry::WebView, site: &Option<Option<String>>| {
+        let latest = site.clone().flatten();
+        let info = serde_json::json!({
+            "current": update::CURRENT,
+            "latest": latest,
+            "available": latest.as_deref().is_some_and(|l| update::newer(l, update::CURRENT)),
+            "checked": site.is_some(),
+            "reached": matches!(site, Some(Some(_))),
+        });
+        let _ = webview.evaluate_script(&format!("window.__oxicordUpdate&&window.__oxicordUpdate({info})"));
+    };
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         let mut persist = |window: &Window, zoom: f64, skin: bool| {
-            let now = capture(window, zoom, skin);
+            let now = capture(window, zoom, skin, &last_saved);
             if now != last_saved {
                 now.save(&config_dir);
                 last_saved = now;
@@ -595,7 +640,25 @@ fn main() -> wry::Result<()> {
                 ));
             }
 
+            Event::UserEvent(UserEvent::UpdateInfo(latest)) => {
+                if let Some(v) = &latest {
+                    if update::newer(v, update::CURRENT) {
+                        log(&format!("Oxicord {v} is available (this is {})", update::CURRENT));
+                    }
+                }
+                site_version = Some(latest);
+                tell_page(&webview, &site_version);
+            }
+
+            Event::UserEvent(UserEvent::UpdateCheck) => {
+                let (agent, proxy) = (update_agent.clone(), proxy.clone());
+                let _ = thread::Builder::new().name("update-check".into()).spawn(move || {
+                    let _ = proxy.send_event(UserEvent::UpdateInfo(update::latest(&agent)));
+                });
+            }
+
             Event::UserEvent(UserEvent::Interactive(page_ms)) => {
+                tell_page(&webview, &site_version);
                 log(&format!(
                     "Discord usable {} ms after launch ({page_ms} ms of that in the page)",
                     started.elapsed().as_millis()
@@ -612,10 +675,29 @@ fn main() -> wry::Result<()> {
 
             Event::UserEvent(UserEvent::Probe(report)) => {
                 log(&format!("page check: {report}"));
+                // OXICORD_EVAL: an async function body to run in the page once it has booted (for debugging); its
+                // result is logged, and with OXICORD_SELFTEST the app exits after it instead of after the probe.
+                if let Ok(body) = std::env::var("OXICORD_EVAL") {
+                    let _ = webview.evaluate_script(&format!(
+                        "(async()=>{{{body}\n}})().then(r=>r,e=>'error: '+e).then(r=>window.__oxicord.post({{t:'eval',r:typeof r==='string'?r:JSON.stringify(r)}}))"
+                    ));
+                    return;
+                }
                 if let Some(target) = &selftest {
                     println!("{report}");
                     if target != "1" {
                         let _ = std::fs::write(target, &report);
+                    }
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+
+            Event::UserEvent(UserEvent::Eval(result)) => {
+                log(&format!("eval: {result}"));
+                if let Some(target) = &selftest {
+                    println!("{result}");
+                    if target != "1" {
+                        let _ = std::fs::write(target, &result);
                     }
                     *control_flow = ControlFlow::Exit;
                 }

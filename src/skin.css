@@ -113,3 +113,38 @@ li[class*="channel_"]:has(> div > a[href="/shop"]),
 li[class*="channel_"]:has(> div > a[href="/quest-home"]) {
   display: none !important;
 }
+
+/* The server list: a little air under the top bar before the first icon, and it stops above the profile panel
+   (which floats over the bottom of both sidebars) instead of running under it. The panel's height changes (in a
+   call it grows), so the page script keeps --ox-panels in step with it. */
+html[data-ox-inset] nav[class*="guilds_"] [class*="scroller_"] {
+  padding-top: 8px !important;
+}
+html nav[class*="guilds_"] {
+  margin-bottom: var(--ox-panels, 67px) !important;
+}
+
+/* The update button in the top bar (see postamble.js): an icon like its neighbours, and a green pill when a newer
+   Oxicord is out. Not tied to the glass skin, so it looks right on Windows too. */
+#oxicord-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto !important;
+  padding: 0 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#oxicord-update span {
+  font: 600 12px/1 var(--font-primary, system-ui);
+}
+#oxicord-update[data-available="1"] {
+  color: #fff;
+  background: var(--status-positive, #23a55a);
+  border-radius: 999px;
+  padding: 0 9px 0 6px;
+  height: 22px;
+}
+#oxicord-update[data-available="1"]:hover {
+  filter: brightness(1.1);
+}

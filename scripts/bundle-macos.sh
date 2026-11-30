@@ -61,7 +61,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$APP" >/dev/null 2>&1
+# macOS remembers microphone and screen-recording permission per signature. An ad-hoc signature changes with
+# every build, so each rebuild would lose them; a local install is signed with your own development certificate
+# when there is one (it stays on this Mac). The download stays ad-hoc so it names no one.
+SIGN=-
+if [ "$MODE" = "--install" ]; then
+    SIGN=${OXICORD_SIGN_IDENTITY:-$(security find-identity -p codesigning -v 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')}
+    SIGN=${SIGN:--}
+fi
+codesign --force --sign "$SIGN" "$APP" >/dev/null 2>&1 || codesign --force --sign - "$APP" >/dev/null 2>&1
 echo "Built $APP"
 
 if [ "$MODE" = "--dist" ]; then

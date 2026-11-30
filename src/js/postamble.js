@@ -131,6 +131,46 @@
         }
         splash.classList.add("done");
         setTimeout(() => splash.remove(), 220);
+        setTimeout(enableVoice, 1500);
+        trackPanels();
+    };
+
+    // Keep --ox-panels (see skin.css) equal to the space the floating profile panel takes at the bottom of the
+    // sidebar, so the server list ends just above it. Discord can replace the panel, so re-attach when it does.
+    const trackPanels = () => {
+        let seen = null;
+        const sizer = new ResizeObserver(() => {
+            if (!seen?.isConnected) return;
+            const sidebar = seen.offsetParent?.getBoundingClientRect();
+            const panel = seen.getBoundingClientRect();
+            if (!sidebar || !panel.height) return;
+            const space = Math.round(sidebar.bottom - panel.top + 8);
+            document.documentElement.style.setProperty("--ox-panels", `${space}px`);
+        });
+        const attach = () => {
+            const el = document.querySelector('section[class*="panels_"]');
+            if (!el || el === seen) return;
+            if (seen) sizer.unobserve(seen);
+            seen = el;
+            sizer.observe(el);
+        };
+        attach();
+        setInterval(attach, 2000);
+    };
+
+    // Discord's web client keeps its audio engine off (and shows you muted) until it has asked the browser for
+    // the microphone, which it only does once you click unmute or join a call. The desktop app has it on from the
+    // start. This app always grants the microphone, so switch the engine on at launch like the desktop app; your
+    // own mute setting is kept. (It opens the microphone for a moment to check it, then closes it.)
+    const enableVoice = () => {
+        try {
+            const W = window.Vencord?.Webpack;
+            const store = W?.findStore?.("MediaEngineStore");
+            const audio = W?.findByProps?.("enable", "isNotSupported", "trackToggleSelfMute");
+            if (!document.querySelector('nav[class*="guilds_"]')) return; // signed out
+            if (!store || !audio || store.isEnabled() || !store.isSupported()) return;
+            audio.enable(false).catch(() => {});
+        } catch {}
     };
     const watcher = new MutationObserver(() => booted() && lift());
     watcher.observe(document, { childList: true, subtree: true });
@@ -152,6 +192,66 @@
             true
         );
     }
+
+    // The update button, in the top bar beside Discord's inbox and help buttons. The app asks downloads.maxk.net
+    // which version it offers and passes the answer here. With a newer one out the button turns into a green
+    // "Update" pill that opens the site; otherwise pressing it checks again and says the result for a moment.
+    const updateUi = (() => {
+        let info = null;
+        let flash = "";
+        let flashTimer = 0;
+        let btn = null;
+        const ICON =
+            '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none">' +
+            '<path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 5a1 1 0 1 0-2 0v6.59l-2.3-2.3a1 1 0 0 0-1.4 1.42l4 4a1 1 0 0 0 1.4 0l4-4a1 1 0 0 0-1.4-1.42L13 13.6V7Z"/></svg>';
+        const render = () => {
+            if (!btn) return;
+            const available = !!info?.available;
+            btn.dataset.available = available ? "1" : "";
+            btn.title = available
+                ? `Oxicord ${info.latest} is out (you have ${info.current}). Click to download it.`
+                : info?.reached
+                  ? `Oxicord ${info.current} is up to date. Click to check again.`
+                  : `Oxicord ${ox.version}. Click to check for updates.`;
+            btn.setAttribute("aria-label", available ? `Update Oxicord to ${info.latest}` : "Check for Oxicord updates");
+            const text = available ? "Update" : flash;
+            btn.innerHTML = ICON + (text ? `<span>${text}</span>` : "");
+        };
+        const place = () => {
+            const trailing = document.querySelector('div[class^="bar_"] > [class*="trailing_"]');
+            if (!trailing || (btn && trailing.contains(btn))) return;
+            const looks = trailing.querySelector('[role="button"]')?.className ?? "";
+            btn = document.createElement("div");
+            btn.id = "oxicord-update";
+            btn.className = looks;
+            btn.setAttribute("role", "button");
+            btn.tabIndex = 0;
+            btn.addEventListener("click", () => {
+                if (info?.available) return ox.post({ t: "update-open" });
+                flash = "Checking…";
+                render();
+                ox.post({ t: "update-check" });
+            });
+            btn.addEventListener("keydown", e => (e.key === "Enter" || e.key === " ") && btn.click());
+            trailing.prepend(btn);
+            render();
+        };
+        Object.defineProperty(window, "__oxicordUpdate", {
+            value: next => {
+                const wasChecking = flash === "Checking…";
+                info = next;
+                if (wasChecking) {
+                    flash = next.available ? "" : next.reached ? "Up to date" : "Couldn't check";
+                    clearTimeout(flashTimer);
+                    flashTimer = setTimeout(() => ((flash = ""), render()), 2500);
+                }
+                render();
+            },
+        });
+        return { place };
+    })();
+    // Discord redraws its top bar now and then; put the button back when it does.
+    setInterval(updateUi.place, 1000);
 
     installEditor();
 
