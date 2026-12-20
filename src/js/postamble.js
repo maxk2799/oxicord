@@ -133,6 +133,7 @@
         setTimeout(() => splash.remove(), 220);
         setTimeout(enableVoice, 1500);
         trackPanels();
+        probeSoon();
     };
 
     // Keep --ox-panels (see skin.css) equal to the space the floating profile panel takes at the bottom of the
@@ -274,8 +275,18 @@
         { once: true }
     );
 
-    // A second look once Discord itself has booted: is the skin really applied?
-    setTimeout(() => {
+    // A second look once Discord itself has booted: is the skin really applied? Timed from when Discord is up (or
+    // gave up on), not from launch, so a slow machine is checked once it has finished loading rather than halfway.
+    const loaded = new Promise(r =>
+        document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", r, { once: true }) : r()
+    );
+    let probed = false;
+    const probeSoon = () => {
+        if (probed) return;
+        probed = true;
+        loaded.then(() => setTimeout(probe, 3000));
+    };
+    const probe = () => {
         const root = document.documentElement;
         const cs = getComputedStyle(root);
         ox.post({
@@ -291,5 +302,5 @@
             title: document.title,
             path: location.pathname.split("/").slice(0, 2).join("/"),
         });
-    }, 5000);
+    };
 })();
