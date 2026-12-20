@@ -1,6 +1,6 @@
 [package]
 name = "oxicord"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "A small, fast Discord client shell in Rust with Vencord built in"
 license = "GPL-3.0-or-later"
