@@ -5,6 +5,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(target_os = "macos")]
+mod background;
+#[cfg(target_os = "macos")]
 mod capture;
 mod css;
 #[cfg(target_os = "macos")]
@@ -506,6 +508,7 @@ fn main() -> wry::Result<()> {
     {
         glass::apply(&window);
         capture::enable(&webview);
+        log(&format!("background sound: {}", background::keep_sound(&webview).join(", ")));
     }
     // Maximize only now the window exists and holds its content: a maximized flag on the builder is lost on
     // macOS (the window opened at its normal size and needed a double-click on the top bar).

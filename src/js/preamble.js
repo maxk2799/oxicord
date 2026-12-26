@@ -135,6 +135,77 @@
     }
 
     // ---------------------------------------------------------------------
+    // Sounds while the window is hidden. WebKit won't start an <audio> file in a hidden window (play() fails with
+    // NotAllowedError), and that is how Discord plays its message, mention and ringing sounds, so they went silent
+    // whenever Oxicord was hidden or closed to the Dock. Web Audio keeps running there, so when WebKit refuses,
+    // play the same file through it instead, at the element's volume, looping if it loops (an incoming call rings
+    // until answered), until the page pauses it or changes what it plays.
+    // ---------------------------------------------------------------------
+    if (/Apple/.test(navigator.vendor)) {
+        const nativePlay = HTMLMediaElement.prototype.play;
+        const nativePause = HTMLMediaElement.prototype.pause;
+        const decoded = new Map(); // url -> Promise<AudioBuffer>
+        const playing = new WeakMap(); // element -> AudioBufferSourceNode
+        let ctx = null;
+        const stopFallback = el => {
+            const node = playing.get(el);
+            if (!node) return;
+            playing.delete(el);
+            try { node.stop(); } catch {}
+        };
+        const fallback = async el => {
+            const url = el.currentSrc || el.src;
+            if (!url || el.srcObject) throw new DOMException("no file to play", "NotAllowedError");
+            ctx ??= new AudioContext();
+            if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+            if (!decoded.has(url)) {
+                decoded.set(url, fetch(url).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b)));
+                decoded.get(url).catch(() => decoded.delete(url));
+            }
+            const buffer = await decoded.get(url);
+            stopFallback(el);
+            const source = ctx.createBufferSource();
+            const gain = ctx.createGain();
+            source.buffer = buffer;
+            source.loop = el.loop;
+            gain.gain.value = el.muted ? 0 : el.volume;
+            source.connect(gain).connect(ctx.destination);
+            source.onended = () => {
+                if (playing.get(el) !== source) return;
+                playing.delete(el);
+                el.dispatchEvent(new Event("ended"));
+            };
+            playing.set(el, source);
+            source.start();
+        };
+        HTMLMediaElement.prototype.play = function () {
+            stopFallback(this);
+            const attempt = nativePlay.call(this);
+            if (!document.hidden || !(attempt instanceof Promise)) return attempt;
+            return attempt.catch(err => {
+                if (err?.name !== "NotAllowedError" || !document.hidden) throw err;
+                return fallback(this).catch(() => { throw err; });
+            });
+        };
+        HTMLMediaElement.prototype.pause = function () {
+            stopFallback(this);
+            return nativePause.call(this);
+        };
+        // A new file (or none) means whatever the fallback was playing is over.
+        for (const prop of ["src", "srcObject"]) {
+            const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, prop);
+            if (!desc?.set) continue;
+            Object.defineProperty(HTMLMediaElement.prototype, prop, {
+                ...desc,
+                set(value) {
+                    stopFallback(this);
+                    desc.set.call(this, value);
+                },
+            });
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // Notifications. WKWebView has no Notification API, so Discord would hide
     // desktop notifications entirely. Forward them to the native side.
     // ---------------------------------------------------------------------
